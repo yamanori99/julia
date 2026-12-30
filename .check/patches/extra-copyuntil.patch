@@ -1,0 +1,53 @@
+From c0e3a745b8365151efd8876cf2fee4035d059678 Mon Sep 17 00:00:00 2001
+From: yamanori99 <106473329+yamanori99@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:50:50 +0900
+Subject: [PATCH 3/3] iostream: Throw when `copyuntil` cannot write
+
+`copyuntil` from one `IOStream` to another ignored a short write in `ios_copyuntil`,
+so it returned normally although data was lost. Read the data first and pass it to
+`write`, which throws.
+
+Part of #44535.
+
+Assisted-by: Claude Code
+---
+ base/iostream.jl | 3 +--
+ test/iostream.jl | 4 +++-
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/base/iostream.jl b/base/iostream.jl
+index c2c9c58c88..2e93c6a5bb 100644
+--- a/base/iostream.jl
++++ b/base/iostream.jl
+@@ -538,8 +538,7 @@ end
+ 
+ function copyuntil(out::IOStream, s::IOStream, delim::UInt8; keep::Bool=false, cancel::CancelTokenArg=DEFAULT_CANCEL)
+     check_cancel_arg(cancel)
+-    @_lock_ios out @_lock_ios s ccall(:ios_copyuntil, Csize_t,
+-        (Ptr{Cvoid}, Ptr{Cvoid}, UInt8, Cint), out.ios, s.ios, delim, keep)
++    write(out, readuntil(s, delim; keep)) # throws if the write fails
+     return out
+ end
+ 
+diff --git a/test/iostream.jl b/test/iostream.jl
+index 2715a8c7bd..cde6e25d0a 100644
+--- a/test/iostream.jl
++++ b/test/iostream.jl
+@@ -246,11 +246,13 @@ end
+ 
+ # A write must not return normally if the system refused the data.
+ @testset "failed writes throw (#44535)" begin
+-    mktemp() do path, _
++    mktemp() do path, file
+         open(path) do readonly
+             io = fdio(Base.cconvert(Cint, fd(readonly))) # writing to this descriptor fails
+             err = SystemError("write", Libc.EBADF)
+             @test_throws err write(io, zeros(UInt8, 10^6))
++            write(file, zeros(UInt8, 10^5))
++            @test_throws err copyuntil(io, seekstart(file), 0x01)
+             @test_throws err for _ in 1:10^5
+                 write(io, 0x00)
+             end
+-- 
+2.56.0
+

@@ -227,6 +227,21 @@ end
         end
         @test read(path) == [a; c; b]
     end
+    # reading in this state must not mark the end of the file
+    mktemp() do path, file
+        write(file, "0123456789")
+        seekstart(file)
+        for f in (readline, io -> copyuntil(IOBuffer(), io, '\n'))
+            open(path) do readonly
+                io = fdio(Base.cconvert(Cint, fd(readonly)))
+                write(io, "abc")
+                f(io)
+                Libc.dup(fd(file), fd(readonly))
+                @test readline(io) == "3456789"
+            end
+            seekstart(file)
+        end
+    end
 end
 
 # A write must not return normally if the system refused the data.

@@ -908,7 +908,7 @@ size_t ios_copyuntil(ios_t *to, ios_t *from, char delim, int keep)
             return total;
         }
     }
-    from->_eof = 1;
+    from->_eof = from->bm == bm_mem || from->ndirty == 0; // a failed flush is not the end
     return total;
 }
 

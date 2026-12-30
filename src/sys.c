@@ -445,7 +445,7 @@ JL_DLLEXPORT size_t jl_readuntil_buf(ios_t *s, uint8_t delim, uint8_t *buf, size
                 return total;
             }
         }
-        s->_eof = 1;
+        s->_eof = s->ndirty == 0; // a failed flush is not the end
         return total;
     }
 }
