@@ -683,7 +683,7 @@ int ios_flush(ios_t *s)
     s->fpos = -1;
     int err = _os_write_all(s->fd, s->buf, ntowrite, &nw);
     if (err) {
-        // the buffer has to start in the file at or before the current position
+        // if the current position is inside the part that was written, go back to it
         size_t done = nw < (size_t)s->bpos ? nw : (size_t)s->bpos;
         if (lseek(s->fd, -(off_t)(nw - done), SEEK_CUR) == (off_t)-1) {
         }
