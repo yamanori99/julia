@@ -34,6 +34,7 @@ jobs:
           mkdir ../nightly && curl -fsSL "$NIGHTLY/$N" | tar xz -C ../nightly --strip-components 1
           j=../nightly/bin/julia; $j -v; $j -e 'println(Base.GIT_VERSION_INFO.commit)'
           $j --startup-file=no .check/disk.jl "$DISK"; $j --startup-file=no .check/new.jl
+          for i in 1 2; do EACH=1 $j --startup-file=no .check/fuzz.jl plain 1 2000 > ../base$i.txt; tail -2 ../base$i.txt; done
       - name: Build with the two changes
         run: |
           echo 'JULIA_PRECOMPILE=0' > Make.user
@@ -41,6 +42,13 @@ jobs:
           if grep -n 'ios\.c.*warning' build.log; then exit 1; fi
       - name: With the two changes, on the small disk
         run: ./julia --startup-file=no .check/disk.jl "$DISK" && ./julia --startup-file=no .check/new.jl
+      - name: Random calls
+        timeout-minutes: 30
+        run: |
+          for i in 1 2; do EACH=1 ./julia --startup-file=no .check/fuzz.jl plain 1 2000 > ../new$i.txt; tail -2 ../new$i.txt; done
+          ./julia --startup-file=no .check/compare.jl ../base1.txt ../base2.txt ../new1.txt ../new2.txt
+          ./julia --startup-file=no .check/fuzz.jl ebadf 1 3000 || { tail -1 fuzz.log; exit 1; }
+          ./julia --startup-file=no .check/fuzz.jl disk 1 200 "$DISK" || { tail -1 fuzz.log; exit 1; }
       - name: Tests
         run: cd test && ../julia --startup-file=no --check-bounds=yes runtests.jl $SETS
   windows:
@@ -72,6 +80,7 @@ jobs:
           & $j -v; & $j -e 'println(Base.GIT_VERSION_INFO.commit)'
           & $j --startup-file=no .check/disk.jl R:\
           & $j --startup-file=no .check/new.jl
+          foreach ($i in 1, 2) { $env:EACH = 1; & $j --startup-file=no .check/fuzz.jl plain 1 2000 > ../base$i.txt; $env:EACH = $null; Get-Content ../base$i.txt -Tail 2 }
           cd test; & $j --startup-file=no --check-bounds=yes runtests.jl file
           exit 0
       - name: Cygwin with the versions named in doc/src/devdocs/build/windows.md
@@ -100,6 +109,16 @@ jobs:
           .\usr\bin\julia.exe --startup-file=no .check/disk.jl R:\
           .\usr\bin\julia.exe --startup-file=no .check/new.jl
           exit $LASTEXITCODE
+      - name: Random calls
+        timeout-minutes: 30
+        run: |
+          $j = '.\usr\bin\julia.exe'
+          foreach ($i in 1, 2) { $env:EACH = 1; & $j --startup-file=no .check/fuzz.jl plain 1 2000 > ../new$i.txt; $env:EACH = $null; Get-Content ../new$i.txt -Tail 2 }
+          & $j --startup-file=no .check/compare.jl ../base1.txt ../base2.txt ../new1.txt ../new2.txt; $c = $LASTEXITCODE
+          & $j --startup-file=no .check/fuzz.jl ebadf 1 3000; $e = $LASTEXITCODE
+          & $j --startup-file=no .check/fuzz.jl disk 1 200 R:\; $d = $LASTEXITCODE
+          Get-Content fuzz.log -Tail 1
+          exit ($c + $e + $d)
       - name: Tests
         run: |
           cd test

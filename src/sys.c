@@ -456,7 +456,7 @@ JL_DLLEXPORT int jl_ios_buffer_n(ios_t *s, const size_t n)
     do {
         space = (size_t)(s->size - s->bpos);
         ret = ios_readprep(s, n);
-        if (space == ret && ret < n)
+        if (ret <= space && ret < n)
             return 1;
     } while (ret < n);
     return 0;

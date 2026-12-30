@@ -216,6 +216,9 @@ end
                 @test_throws SystemError f(io)
             end
             @test eof(io)
+            skip(io, -8) # inside the buffer, so this needs no flush
+            @test_throws EOFError read(io, Int64)
+            skip(io, 8)
             @test position(io) == length(a)
             @test write(io, c) == length(c)
             Libc.dup(fd(file), fd(readonly)) # from now on, writing works
