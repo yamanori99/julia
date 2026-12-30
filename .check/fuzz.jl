@@ -26,6 +26,10 @@ function fill_disk(leave)             # fill the volume, then free `leave` block
     truncate(io, max(0, filesize(f) - 4096 * leave)); close(io)
 end
 free_disk() = rm(joinpath(DIR, "filler"); force = true)
+function cut(io, to)                  # on Windows a cut that fails to make the file longer moves the descriptor,
+    p = position(io)                  # also without these changes; so go back, unless TRUNC_BELOW is set
+    try truncate(io, to) catch; TRUNC_BELOW || try seek(io, p) catch end; rethrow() end
+end
 function run(seed, log)
     rng = Xoshiro(seed); path = joinpath(DIR, "out"); rm(path; force = true)
     mode = rand(rng, ("w+", "w", "a")); local w, r, r2, fdn
@@ -69,7 +73,7 @@ function run(seed, log)
             k == 14 ? ("seek $to", () -> (seek(io, to); nothing)) :
             k == 15 ? ("readavailable/read", () -> (readavailable(io), read(io))) :
             k == 16 ? ("seekend/readbytes", () -> (seekend(io); b = zeros(UInt8, 10); (readbytes!(io, b), b))) :
-                      ("truncate $to", () -> (TRUNC_BELOW || position(io) <= to || seek(io, to); truncate(io, to); mode == "a" || (to < length(model) ? resize!(model, to) : grow!(to)); nothing))
+                      ("truncate $to", () -> (TRUNC_BELOW || position(io) <= to || seek(io, to); cut(io, to); mode == "a" || (to < length(model) ? resize!(model, to) : grow!(to)); nothing))
         push!(ops, name); println(log, seed, " ", name); flush(log)
         res = try f() catch e
             e isa Union{SystemError, EOFError, ArgumentError} || (ok = false; push!(ops, "!! $e"))

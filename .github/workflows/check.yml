@@ -127,6 +127,7 @@ jobs:
           & $j --startup-file=no .check/fuzz.jl disk 1 200 R:\; $d = $LASTEXITCODE; Get-Content fuzz.log -Tail 3
           exit ($c + $e + $d)
       - name: Tests
+        if: success() || failure()
         run: |
           cd test
           ..\usr\bin\julia.exe --startup-file=no --check-bounds=yes runtests.jl $env:SETS.Split(' ')
