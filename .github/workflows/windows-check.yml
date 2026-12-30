@@ -1,0 +1,66 @@
+name: Windows check
+on:
+  push:
+    branches: [windows-check]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      JULIA_DEPOT_PATH: ${{ github.workspace }}\depot
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Small disk
+        run: |
+          $f = "$env:RUNNER_TEMP\small.vhdx"
+          @("create vdisk file=$f maximum=16 type=fixed", "select vdisk file=$f", "attach vdisk",
+            "create partition primary", "format fs=ntfs quick", "assign letter=R") | Set-Content dp.txt
+          diskpart /s dp.txt
+          if (-not (Test-Path R:\)) { exit 1 }
+      - name: Released versions and nightly on the small disk
+        run: |
+          $v = curl.exe -s https://julialang-s3.julialang.org/bin/versions.json | ConvertFrom-Json -AsHashtable
+          foreach ($n in '1.13.6', '1.14.0-rc2') {
+            $f = $v[$n].files | Where-Object { $_.triplet -eq 'x86_64-w64-mingw32' -and $_.extension -eq 'zip' } | Select-Object -First 1
+            curl.exe -sLo j.zip $f.url
+            if ((Get-FileHash j.zip).Hash -ne $f.sha256) { throw "hash of $n" }
+            Expand-Archive j.zip "rel\$n"
+          }
+          curl.exe -sfLo j.zip https://julialangnightlies-s3.julialang.org/bin/winnt/x64/julia-latest-win64.zip
+          if ($?) { Expand-Archive j.zip rel\nightly }
+          foreach ($j in Get-ChildItem rel -Recurse -Filter julia.exe | Where-Object { $_.FullName -match '\\bin\\' }) {
+            & $j.FullName --startup-file=no -e 'println(VERSION, " ", Base.GIT_VERSION_INFO.commit)'
+            & $j.FullName --startup-file=no .check/disk.jl R:\
+            & $j.FullName --startup-file=no .check/new_tests.jl 2>&1 | Select-String -SimpleMatch '#44535) |'
+          }
+          exit 0
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            diffutils git m4 make patch tar p7zip curl python
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake
+      - name: Build with the two changes
+        shell: msys2 {0}
+        run: |
+          echo 'JULIA_PRECOMPILE=0' > Make.user
+          make -j4 > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          grep -n 'ios\.c.*warning' build.log || true
+      - name: With the two changes, on the small disk
+        run: |
+          .\usr\bin\julia.exe --startup-file=no .check/disk.jl R:\
+          exit $LASTEXITCODE
+      - name: Tests
+        run: |
+          cd test
+          ..\usr\bin\julia.exe --startup-file=no --check-bounds=yes runtests.jl iostream iobuffer read file show path misc errorshow Serialization Logging DelimitedFiles
+          exit $LASTEXITCODE

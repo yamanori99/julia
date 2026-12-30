@@ -119,6 +119,8 @@ New library features
   could overwrite each other's output, and a not-yet-open `PipeEndpoint` received only one of them.
 * `Base.enumerate(itr; from=1)` now accepts an optional starting point `from` for the enumeration.
 
+* `write` to an `IOStream` now throws a `SystemError` when the data cannot be written, for example
+  because the disk is full. Before, a large write could return a short count instead ([#44535]).
 * In a command literal, a redirection to `/dev/null` now means `devnull` on every system,
   including Windows, so that, for example, ``` `cmd 2>/dev/null` ``` is portable.
 

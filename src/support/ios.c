@@ -288,7 +288,8 @@ static size_t _ios_read(ios_t *s, char *dest, size_t n, int all)
     int didread = 0;
 
     if (s->state == bst_wr) {
-        ios_seek(s, ios_pos(s));
+        if (ios_seek(s, ios_pos(s)) != 0 && s->ndirty != 0)
+            return 0;
     }
     s->state = bst_rd;
 
@@ -364,7 +365,8 @@ size_t ios_readall(ios_t *s, char *dest, size_t n)
 size_t ios_readprep(ios_t *s, size_t n)
 {
     if (s->state == bst_wr && s->bm != bm_mem) {
-        ios_flush(s);
+        if (ios_flush(s) != 0)
+            return 0;
         s->bpos = s->size = 0;
     }
     size_t space = (size_t)(s->size - s->bpos);
@@ -460,7 +462,9 @@ size_t ios_write(ios_t *s, const char *data, size_t n)
         wrote += n;
     }
     else {
-        ios_flush(s);
+        // the data that is still in the buffer has to go out first
+        if (ios_flush(s) != 0)
+            return 0;
         if (n > MOST_OF(s->maxsize)) {
             s->fpos = -1;
             _os_write_all(s->fd, data, n, &wrote);
@@ -484,7 +488,8 @@ int64_t ios_seek(ios_t *s, int64_t pos)
         s->bpos = pos;
     }
     else {
-        ios_flush(s);
+        if (ios_flush(s) != 0)
+            return -1;
         int64_t fdpos = lseek(s->fd, (off_t)pos, SEEK_SET);
         if (fdpos == (int64_t)-1)
             return fdpos;
@@ -501,7 +506,8 @@ int64_t ios_seek_end(ios_t *s)
         s->bpos = s->size;
     }
     else {
-        ios_flush(s);
+        if (ios_flush(s) != 0)
+            return -1;
         int64_t fdpos = lseek(s->fd, 0, SEEK_END);
         if (fdpos == (int64_t)-1)
             return fdpos;
@@ -537,7 +543,8 @@ int64_t ios_skip(ios_t *s, int64_t offs)
                 return -2;
             }
         }
-        ios_flush(s);
+        if (ios_flush(s) != 0)
+            return -1;
         if (s->state == bst_wr)
             offs += s->bpos;
         else if (s->state == bst_rd)
@@ -603,7 +610,8 @@ int ios_trunc(ios_t *s, size_t size)
         return 0;
     }
     else {
-        ios_flush(s);
+        if (ios_flush(s) != 0)
+            return 1;
         if (s->state == bst_rd) {
             int64_t p = ios_pos(s);
             if (size < p + (s->size - s->bpos))
@@ -658,6 +666,8 @@ int ios_eof_blocking(ios_t *s)
     return 0;
 }
 
+// If this fails while writing, the data that did not reach the file stays in the
+// buffer, so that a later flush can try again.
 int ios_flush(ios_t *s)
 {
     if (s->ndirty == 0 || s->bm == bm_mem || s->buf == NULL)
@@ -673,7 +683,20 @@ int ios_flush(ios_t *s)
     size_t nw, ntowrite=s->ndirty;
     s->fpos = -1;
     int err = _os_write_all(s->fd, s->buf, ntowrite, &nw);
-    // todo: try recovering from some kinds of errors (e.g. retry)
+    if (err && s->state == bst_wr) {
+        if (s->bpos >= nw) {
+            memmove(s->buf, s->buf + nw, (size_t)(s->size - nw));
+            s->size -= nw;
+            s->bpos -= nw;
+            s->ndirty -= nw;
+        }
+        else if (lseek(s->fd, -(off_t)nw, SEEK_CUR) == (off_t)-1) {
+            // The position is inside the part that was written, so keep all of
+            // the buffer and go back to where it starts.
+        }
+        errno = err;
+        return err;
+    }
 
     if (s->state == bst_rd) {
         if (lseek(s->fd, (off_t)(s->size - nw), SEEK_CUR) == (off_t)-1) {
@@ -771,6 +794,7 @@ char *ios_take_buffer(ios_t *s, size_t *psize)
 
     /* empty stream and reinitialize */
     _buf_init(s, s->bm);
+    s->ndirty = 0;
 
     return buf;
 }
