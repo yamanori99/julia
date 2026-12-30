@@ -288,8 +288,9 @@ static size_t _ios_read(ios_t *s, char *dest, size_t n, int all)
     int didread = 0;
 
     if (s->state == bst_wr) {
-        if (ios_seek(s, ios_pos(s)) != 0 && s->ndirty != 0)
+        if (ios_flush(s) != 0)
             return 0;
+        ios_seek(s, ios_pos(s));
     }
     s->state = bst_rd;
 
@@ -462,7 +463,6 @@ size_t ios_write(ios_t *s, const char *data, size_t n)
         wrote += n;
     }
     else {
-        // the data that is still in the buffer has to go out first
         if (ios_flush(s) != 0)
             return 0;
         if (n > MOST_OF(s->maxsize)) {
@@ -666,8 +666,7 @@ int ios_eof_blocking(ios_t *s)
     return 0;
 }
 
-// If this fails while writing, the data that did not reach the file stays in the
-// buffer, so that a later flush can try again.
+// On failure, the data that was not written stays in the buffer.
 int ios_flush(ios_t *s)
 {
     if (s->ndirty == 0 || s->bm == bm_mem || s->buf == NULL)
@@ -683,17 +682,15 @@ int ios_flush(ios_t *s)
     size_t nw, ntowrite=s->ndirty;
     s->fpos = -1;
     int err = _os_write_all(s->fd, s->buf, ntowrite, &nw);
-    if (err && s->state == bst_wr) {
-        if (s->bpos >= nw) {
-            memmove(s->buf, s->buf + nw, (size_t)(s->size - nw));
-            s->size -= nw;
-            s->bpos -= nw;
-            s->ndirty -= nw;
+    if (err) {
+        // the buffer has to start in the file at or before the current position
+        size_t done = nw < (size_t)s->bpos ? nw : (size_t)s->bpos;
+        if (lseek(s->fd, -(off_t)(nw - done), SEEK_CUR) == (off_t)-1) {
         }
-        else if (lseek(s->fd, -(off_t)nw, SEEK_CUR) == (off_t)-1) {
-            // The position is inside the part that was written, so keep all of
-            // the buffer and go back to where it starts.
-        }
+        memmove(s->buf, s->buf + done, (size_t)s->size - done);
+        s->size -= done;
+        s->bpos -= done;
+        s->ndirty -= done;
         errno = err;
         return err;
     }
@@ -719,8 +716,6 @@ int ios_flush(ios_t *s)
 
     s->ndirty = 0;
 
-    if (err)
-        return err;
     if (nw < ntowrite)
         return -1;
     return 0;
@@ -751,7 +746,7 @@ int ios_isopen(ios_t *s)
 static int _buf_init(ios_t *s, bufmode_t bm)
 {
     s->bm = bm;
-    s->size = s->bpos = 0;
+    s->size = s->bpos = s->ndirty = 0;
     if (s->bm == bm_mem || s->bm == bm_none) {
         s->buf = &s->local[0];
         s->maxsize = IOS_INLSIZE;
@@ -794,7 +789,6 @@ char *ios_take_buffer(ios_t *s, size_t *psize)
 
     /* empty stream and reinitialize */
     _buf_init(s, s->bm);
-    s->ndirty = 0;
 
     return buf;
 }

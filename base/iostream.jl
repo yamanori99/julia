@@ -410,9 +410,9 @@ end
 
 function write(s::IOStream, b::UInt8)
     iswritable(s) || throw(ArgumentError("write failed, IOStream is not writeable"))
-    n = @_lock_ios s ccall(:ios_putc, Cint, (Cint, Ptr{Cvoid}), b, s.ios)
-    systemerror("write", n != 1)
-    return Int(n)
+    bad = @_lock_ios s ccall(:ios_putc, Cint, (Cint, Ptr{Cvoid}), b, s.ios) != 1
+    systemerror("write", bad)
+    return 1
 end
 
 function unsafe_write(s::IOStream, p::Ptr{UInt8}, nb::UInt; cancel::CancelTokenArg=DEFAULT_CANCEL)
@@ -424,10 +424,9 @@ function unsafe_write(s::IOStream, p::Ptr{UInt8}, nb::UInt; cancel::CancelTokenA
     # cleanup keeps working unshielded.
     precheck_cancel_arg(cancel)
     iswritable(s) || throw(ArgumentError("write failed, IOStream is not writeable"))
-    n = @_lock_ios s ccall(:ios_write, Csize_t, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), s.ios, p, nb)
-    # `ios_write` stops early only when the system reports an error
-    systemerror("write", n != nb)
-    return Int(n)
+    bad = @_lock_ios s ccall(:ios_write, Csize_t, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), s.ios, p, nb) != nb
+    systemerror("write", bad)
+    return Int(nb)
 end
 
 # num bytes available without blocking

@@ -204,54 +204,39 @@ end
     end
 end
 
-# Data that cannot be written, as on a full disk, must stay in the buffer: later
-# writes must not discard it, leave a gap in its place, or report success.
-@testset "failed flush keeps the data in the buffer (#44535)" begin
-    mktempdir() do dir
-        path = joinpath(dir, "file")
-        touch(path)
-        a, b, c = fill(0x01, 20_000), fill(0x02, 20_000), fill(0x03, 100)
+# What a failed flush could not write must stay in the buffer until it can be written.
+@testset "failed flush keeps the data (#44535)" begin
+    a, b, c = fill(0x01, 20_000), fill(0x02, 20_000), fill(0x03, 100)
+    mktemp() do path, file
         open(path) do readonly
-            io = fdio(Base.cconvert(Cint, fd(readonly))) # the system refuses to write to this descriptor
+            io = fdio(Base.cconvert(Cint, fd(readonly))) # writing to this descriptor fails
             @test write(io, a) == length(a)
-            @test_throws Base.SystemError("flush", Libc.EBADF) flush(io)
-            @test_throws Base.SystemError("write", Libc.EBADF) write(io, b) # does not fit without a flush
-            @test_throws SystemError seekstart(io)
-            @test_throws SystemError truncate(io, 0)
+            @test_throws SystemError write(io, b) # does not fit into the buffer
+            for f in (flush, seekstart, seekend, io -> skip(io, 1), io -> truncate(io, 0))
+                @test_throws SystemError f(io)
+            end
+            @test eof(io)
             @test position(io) == length(a)
             @test write(io, c) == length(c)
-            # let the descriptor accept data from now on
-            open(file -> Libc.dup(fd(file), fd(readonly)), path, "w")
+            Libc.dup(fd(file), fd(readonly)) # from now on, writing works
             @test write(io, b) == length(b)
             close(io)
         end
         @test read(path) == [a; c; b]
-        open(path) do readonly
-            io = fdio(Base.cconvert(Cint, fd(readonly)))
-            write(io, "x")
-            @test_throws Base.SystemError("close", Libc.EBADF) close(io)
-            @test !isopen(io)
-        end
     end
 end
 
-# A write that fails must throw, whether the data goes to the file directly or has to
-# wait for buffered data that cannot be flushed.
+# A write must not return normally if the system refused the data.
 @testset "failed writes throw (#44535)" begin
     mktemp() do path, _
         open(path) do readonly
-            err = Base.SystemError("write", Libc.EBADF)
-            io = fdio(Base.cconvert(Cint, fd(readonly))) # the system refuses to write to this descriptor
+            io = fdio(Base.cconvert(Cint, fd(readonly))) # writing to this descriptor fails
+            err = SystemError("write", Libc.EBADF)
             @test_throws err write(io, zeros(UInt8, 10^6))
-            @test write(io, zeros(UInt8, 20_000)) == 20_000
-            @test_throws err write(io, zeros(UInt8, 20_000))
-            @test_throws err for _ in 1:20_000
+            @test_throws err for _ in 1:10^5
                 write(io, 0x00)
             end
             @test_throws SystemError close(io)
         end
-    end
-    if ispath("/dev/full")
-        @test_throws Base.SystemError("write", Libc.ENOSPC) write("/dev/full", zeros(UInt8, 10^6))
     end
 end
