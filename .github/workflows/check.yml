@@ -118,11 +118,13 @@ jobs:
         timeout-minutes: 30
         run: |
           $j = '.\usr\bin\julia.exe'
-          foreach ($i in 1, 2) { $env:EACH = 1; & $j --startup-file=no .check/fuzz.jl plain 1 2000 > ../new$i.txt; $env:EACH = $null; Get-Content ../new$i.txt -Tail 2 }
+          foreach ($i in 1, 2) { $env:EACH = 1; & $j --startup-file=no .check/fuzz.jl plain 1 2000 > ../new$i.txt; $env:EACH = $null; Get-Content ../new$i.txt -Tail 2; Get-Content fuzz.log -Tail 3 }
           & $j --startup-file=no .check/compare.jl ../base1.txt ../base2.txt ../new1.txt ../new2.txt; $c = $LASTEXITCODE
-          & $j --startup-file=no .check/fuzz.jl ebadf 1 3000; $e = $LASTEXITCODE
-          & $j --startup-file=no .check/fuzz.jl disk 1 200 R:\; $d = $LASTEXITCODE
-          Get-Content fuzz.log -Tail 1
+          $n = (Get-ChildItem ../nightly/*/bin/julia.exe)[0].FullName # only to see whether it crashes too
+          $env:LOSS_OK = 1; $env:TRUNC_BELOW = 1; & $n --startup-file=no .check/fuzz.jl ebadf 1 300 | Select-Object -Last 5; $env:LOSS_OK = $null; $env:TRUNC_BELOW = $null
+          "nightly: exit code $LASTEXITCODE"; Get-Content fuzz.log -Tail 3
+          & $j --startup-file=no .check/fuzz.jl ebadf 1 3000; $e = $LASTEXITCODE; Get-Content fuzz.log -Tail 3
+          & $j --startup-file=no .check/fuzz.jl disk 1 200 R:\; $d = $LASTEXITCODE; Get-Content fuzz.log -Tail 3
           exit ($c + $e + $d)
       - name: Tests
         run: |

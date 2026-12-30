@@ -5,11 +5,14 @@
 #   disk   DIR is a small empty volume (1 to 20 MB) that is filled and freed again.
 # In ebadf and disk every write that returned must be in the file at its position at the end.
 # With LOSS_OK set, lost data counts only if no write, flush, or close threw a SystemError.
+# truncate first seeks to the new end if the position is beyond it: otherwise a later read copies from
+# outside the buffer, also without these changes, and may crash. TRUNC_BELOW=1 leaves out that seek.
 # The last line of fuzz.log names the seed and the call that was running, should it hang.
 using Random
 const MODE = ARGS[1]; const DIR = MODE == "disk" ? ARGS[4] : mktempdir()
 const FS = Base.Filesystem
 const LOSS_OK = haskey(ENV, "LOSS_OK")
+const TRUNC_BELOW = haskey(ENV, "TRUNC_BELOW")
 const LEFT_LOCKED = Dict{String, Any}()
 lseek(f, off, wh) = @static Sys.iswindows() ? ccall(:_lseeki64, Int64, (Cint, Int64, Cint), f, off, wh) :
     ccall(:lseek, Int64, (Cint, Int64, Cint), f, off, wh)
@@ -19,6 +22,7 @@ end
 function fill_disk(leave)             # fill the volume, then free `leave` blocks
     f = joinpath(DIR, "filler"); io = FS.open(f, FS.JL_O_WRONLY | FS.JL_O_APPEND | FS.JL_O_CREAT, 0o600)
     for n in (2^20, 2^16, 4096, 512); while (try write(io, zeros(UInt8, n)); true catch; false end) end; end
+    close(io); io = FS.open(f, FS.JL_O_WRONLY)   # on Windows a file opened to append cannot be cut
     truncate(io, max(0, filesize(f) - 4096 * leave)); close(io)
 end
 free_disk() = rm(joinpath(DIR, "filler"); force = true)
@@ -65,7 +69,7 @@ function run(seed, log)
             k == 14 ? ("seek $to", () -> (seek(io, to); nothing)) :
             k == 15 ? ("readavailable/read", () -> (readavailable(io), read(io))) :
             k == 16 ? ("seekend/readbytes", () -> (seekend(io); b = zeros(UInt8, 10); (readbytes!(io, b), b))) :
-                      ("truncate $to", () -> (truncate(io, to); mode == "a" || (to < length(model) ? resize!(model, to) : grow!(to)); nothing))
+                      ("truncate $to", () -> (TRUNC_BELOW || position(io) <= to || seek(io, to); truncate(io, to); mode == "a" || (to < length(model) ? resize!(model, to) : grow!(to)); nothing))
         push!(ops, name); println(log, seed, " ", name); flush(log)
         res = try f() catch e
             e isa Union{SystemError, EOFError, ArgumentError} || (ok = false; push!(ops, "!! $e"))
