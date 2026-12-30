@@ -39,7 +39,7 @@ jobs:
           foreach ($j in Get-ChildItem rel -Recurse -Filter julia.exe | Where-Object { $_.FullName -match '\\bin\\' }) {
             & $j.FullName --startup-file=no -e 'println(VERSION, " ", Base.GIT_VERSION_INFO.commit)'
             & $j.FullName --startup-file=no .check/disk.jl R:\
-            & $j.FullName --startup-file=no .check/new_tests.jl 2>&1 | Select-String -SimpleMatch '#44535) |'
+            foreach ($t in 'new1', 'new2') { cmd /c "`"$($j.FullName)`" --startup-file=no .check\$t.jl 2>&1" | Select-String -Pattern 'Expression|Evaluated|Expected|No exc|Error During|\) \|' }
           }
           exit 0
       - uses: msys2/setup-msys2@v2
@@ -53,7 +53,7 @@ jobs:
         shell: msys2 {0}
         run: |
           echo 'JULIA_PRECOMPILE=0' > Make.user
-          make -j4 > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          make -j4 > build.log 2>&1 || { grep -nE -B6 -A3 '\*\*\*|[Ee]rror[: ]|not found' build.log | tail -150; exit 1; }
           grep -n 'ios\.c.*warning' build.log || true
       - name: With the two changes, on the small disk
         run: |
