@@ -1,0 +1,205 @@
+From 9919bccab77ec726cb0b3d60cfc5b4d027c6cea7 Mon Sep 17 00:00:00 2001
+From: yamanori99 <106473329+yamanori99@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:18:29 +0000
+Subject: [PATCH 1/2] ios: Keep buffered data when a flush fails
+
+When `ios_flush` could not write the buffer, it dropped the data and moved the file
+position on as if the data were there, and `ios_write` ignored the error. If a disk
+was full only for a while, the file ended up with zeros in place of data that `write`
+had reported as written, and neither `write` nor `close` failed.
+
+Keep the unwritten part in the buffer, so that a later flush can write it, and let
+`ios_write` report a short write when it cannot make room. `seek`, `seekend`, `skip`,
+and `truncate` now throw in this state instead of discarding the data. A read finds nothing
+to read, so `jl_ios_buffer_n` must not wait for more.
+
+Part of #44535.
+
+Assisted-by: Claude Code (Opus 5.6)
+Assisted-by: Claude Code (Fable 5.2)
+---
+ src/support/ios.c | 40 +++++++++++++++++++++++++++++-----------
+ src/sys.c         |  2 +-
+ test/iostream.jl  | 25 +++++++++++++++++++++++++
+ 3 files changed, 55 insertions(+), 12 deletions(-)
+
+diff --git a/src/support/ios.c b/src/support/ios.c
+index 41394b4..f19ccd1 100644
+--- a/src/support/ios.c
++++ b/src/support/ios.c
+@@ -288,6 +288,8 @@ static size_t _ios_read(ios_t *s, char *dest, size_t n, int all)
+     int didread = 0;
+ 
+     if (s->state == bst_wr) {
++        if (ios_flush(s) != 0)
++            return 0;
+         ios_seek(s, ios_pos(s));
+     }
+     s->state = bst_rd;
+@@ -364,7 +366,8 @@ size_t ios_readall(ios_t *s, char *dest, size_t n)
+ size_t ios_readprep(ios_t *s, size_t n)
+ {
+     if (s->state == bst_wr && s->bm != bm_mem) {
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return 0;
+         s->bpos = s->size = 0;
+     }
+     size_t space = (size_t)(s->size - s->bpos);
+@@ -460,7 +463,8 @@ size_t ios_write(ios_t *s, const char *data, size_t n)
+         wrote += n;
+     }
+     else {
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return 0;
+         if (n > MOST_OF(s->maxsize)) {
+             s->fpos = -1;
+             _os_write_all(s->fd, data, n, &wrote);
+@@ -484,7 +488,8 @@ int64_t ios_seek(ios_t *s, int64_t pos)
+         s->bpos = pos;
+     }
+     else {
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return -1;
+         int64_t fdpos = lseek(s->fd, (off_t)pos, SEEK_SET);
+         if (fdpos == (int64_t)-1)
+             return fdpos;
+@@ -496,18 +501,19 @@ int64_t ios_seek(ios_t *s, int64_t pos)
+ 
+ int64_t ios_seek_end(ios_t *s)
+ {
+-    s->_eof = 1;
+     if (s->bm == bm_mem) {
+         s->bpos = s->size;
+     }
+     else {
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return -1;
+         int64_t fdpos = lseek(s->fd, 0, SEEK_END);
+         if (fdpos == (int64_t)-1)
+             return fdpos;
+         s->fpos = fdpos;
+         s->bpos = s->size = 0;
+     }
++    s->_eof = 1;
+     return 0;
+ }
+ 
+@@ -537,7 +543,8 @@ int64_t ios_skip(ios_t *s, int64_t offs)
+                 return -2;
+             }
+         }
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return -1;
+         if (s->state == bst_wr)
+             offs += s->bpos;
+         else if (s->state == bst_rd)
+@@ -603,7 +610,8 @@ int ios_trunc(ios_t *s, size_t size)
+         return 0;
+     }
+     else {
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return 1;
+         if (s->state == bst_rd) {
+             int64_t p = ios_pos(s);
+             if (size < p + (s->size - s->bpos))
+@@ -658,6 +666,7 @@ int ios_eof_blocking(ios_t *s)
+     return 0;
+ }
+ 
++// On failure, the data that was not written stays in the buffer.
+ int ios_flush(ios_t *s)
+ {
+     if (s->ndirty == 0 || s->bm == bm_mem || s->buf == NULL)
+@@ -673,7 +682,18 @@ int ios_flush(ios_t *s)
+     size_t nw, ntowrite=s->ndirty;
+     s->fpos = -1;
+     int err = _os_write_all(s->fd, s->buf, ntowrite, &nw);
+-    // todo: try recovering from some kinds of errors (e.g. retry)
++    if (err) {
++        // if the current position is inside the part that was written, go back to it
++        size_t done = nw < (size_t)s->bpos ? nw : (size_t)s->bpos;
++        if (done < nw && lseek(s->fd, -(off_t)(nw - done), SEEK_CUR) == (off_t)-1)
++            done = nw; // not seekable, so the position moves to the end of that part
++        memmove(s->buf, s->buf + done, (size_t)s->size - done);
++        s->size -= done;
++        s->bpos = (size_t)s->bpos > done ? s->bpos - done : 0;
++        s->ndirty -= done;
++        errno = err;
++        return err;
++    }
+ 
+     if (s->state == bst_rd) {
+         if (lseek(s->fd, (off_t)(s->size - nw), SEEK_CUR) == (off_t)-1) {
+@@ -696,8 +716,6 @@ int ios_flush(ios_t *s)
+ 
+     s->ndirty = 0;
+ 
+-    if (err)
+-        return err;
+     if (nw < ntowrite)
+         return -1;
+     return 0;
+@@ -728,7 +746,7 @@ int ios_isopen(ios_t *s)
+ static int _buf_init(ios_t *s, bufmode_t bm)
+ {
+     s->bm = bm;
+-    s->size = s->bpos = 0;
++    s->size = s->bpos = s->ndirty = 0;
+     if (s->bm == bm_mem || s->bm == bm_none) {
+         s->buf = &s->local[0];
+         s->maxsize = IOS_INLSIZE;
+diff --git a/src/sys.c b/src/sys.c
+index 296dc14..7b2576c 100644
+--- a/src/sys.c
++++ b/src/sys.c
+@@ -456,7 +456,7 @@ JL_DLLEXPORT int jl_ios_buffer_n(ios_t *s, const size_t n)
+     do {
+         space = (size_t)(s->size - s->bpos);
+         ret = ios_readprep(s, n);
+-        if (space == ret && ret < n)
++        if (ret <= space && ret < n)
+             return 1;
+     } while (ret < n);
+     return 0;
+diff --git a/test/iostream.jl b/test/iostream.jl
+index 53e1187..fca0de5 100644
+--- a/test/iostream.jl
++++ b/test/iostream.jl
+@@ -203,3 +203,28 @@ end
+         @test_throws ArgumentError write(file, "x")
+     end
+ end
++
++# What a failed flush could not write must stay in the buffer until it can be written.
++@testset "failed flush keeps the data (#44535)" begin
++    a, b, c = fill(0x01, 20_000), fill(0x02, 20_000), fill(0x03, 100)
++    mktemp() do path, file
++        open(path) do readonly
++            io = fdio(Base.cconvert(Cint, fd(readonly))) # writing to this descriptor fails
++            @test write(io, a) == length(a)
++            @test write(io, b) == 0 # does not fit into the buffer
++            for f in (flush, seekstart, seekend, io -> skip(io, 1), io -> truncate(io, 0))
++                @test_throws SystemError f(io)
++            end
++            @test eof(io)
++            skip(io, -8) # inside the buffer, so this needs no flush
++            @test_throws EOFError read(io, Int64)
++            skip(io, 8)
++            @test position(io) == length(a)
++            @test write(io, c) == length(c)
++            Libc.dup(fd(file), fd(readonly)) # from now on, writing works
++            @test write(io, b) == length(b)
++            close(io)
++        end
++        @test read(path) == [a; c; b]
++    end
++end
+-- 
+2.43.0
+

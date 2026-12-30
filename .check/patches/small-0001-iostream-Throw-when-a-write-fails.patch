@@ -1,0 +1,106 @@
+From b7654235cb38b581855e7d8899642ed36f51ee95 Mon Sep 17 00:00:00 2001
+From: yamanori99 <106473329+yamanori99@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:07:03 +0000
+Subject: [PATCH] iostream: Throw when a write fails
+
+A `write` to an `IOStream` that the system refused, for example on a full disk,
+returned normally: with a short count if the data was too large for the buffer, and
+with the full count if it only needed a flush that failed. A script that did not
+compare the count lost data and exited with code 0.
+
+Let `ios_write` report a failed flush, and throw a `SystemError` when less was written
+than asked for. `ios_write` and `ios_putc` stop early only when the system reports an
+error, so a short count never means that the caller should try again.
+
+Data that was in the buffer when the flush failed is still dropped, as before; the
+caller now learns that a write failed.
+
+Part of #44535.
+
+Assisted-by: Claude Code (Opus 5.6)
+Assisted-by: Claude Code (Fable 5.2)
+---
+ NEWS.md           |  2 ++
+ base/iostream.jl  |  8 ++++++--
+ src/support/ios.c |  3 ++-
+ test/iostream.jl  | 14 ++++++++++++++
+ 4 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/NEWS.md b/NEWS.md
+index 36a83dc..9c9e913 100644
+--- a/NEWS.md
++++ b/NEWS.md
+@@ -125,6 +125,8 @@ New library features
+ Standard library changes
+ ------------------------
+ 
++* `write` to an `IOStream` now throws a `SystemError` when not all of the data could be written,
++  for example because the disk is full, instead of returning a smaller count.
+ 
+ #### Dates
+ 
+diff --git a/base/iostream.jl b/base/iostream.jl
+index d6d0e7f..c2c9c58 100644
+--- a/base/iostream.jl
++++ b/base/iostream.jl
+@@ -410,7 +410,9 @@ end
+ 
+ function write(s::IOStream, b::UInt8)
+     iswritable(s) || throw(ArgumentError("write failed, IOStream is not writeable"))
+-    Int(@_lock_ios s ccall(:ios_putc, Cint, (Cint, Ptr{Cvoid}), b, s.ios))
++    bad = @_lock_ios s ccall(:ios_putc, Cint, (Cint, Ptr{Cvoid}), b, s.ios) != 1
++    systemerror("write", bad)
++    return 1
+ end
+ 
+ function unsafe_write(s::IOStream, p::Ptr{UInt8}, nb::UInt; cancel::CancelTokenArg=DEFAULT_CANCEL)
+@@ -422,7 +424,9 @@ function unsafe_write(s::IOStream, p::Ptr{UInt8}, nb::UInt; cancel::CancelTokenA
+     # cleanup keeps working unshielded.
+     precheck_cancel_arg(cancel)
+     iswritable(s) || throw(ArgumentError("write failed, IOStream is not writeable"))
+-    return Int(@_lock_ios s ccall(:ios_write, Csize_t, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), s.ios, p, nb))
++    bad = @_lock_ios s ccall(:ios_write, Csize_t, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t), s.ios, p, nb) != nb
++    systemerror("write", bad)
++    return Int(nb)
+ end
+ 
+ # num bytes available without blocking
+diff --git a/src/support/ios.c b/src/support/ios.c
+index 41394b4..5fb3899 100644
+--- a/src/support/ios.c
++++ b/src/support/ios.c
+@@ -460,7 +460,8 @@ size_t ios_write(ios_t *s, const char *data, size_t n)
+         wrote += n;
+     }
+     else {
+-        ios_flush(s);
++        if (ios_flush(s) != 0)
++            return 0;
+         if (n > MOST_OF(s->maxsize)) {
+             s->fpos = -1;
+             _os_write_all(s->fd, data, n, &wrote);
+diff --git a/test/iostream.jl b/test/iostream.jl
+index 53e1187..4b64dfa 100644
+--- a/test/iostream.jl
++++ b/test/iostream.jl
+@@ -203,3 +203,17 @@ end
+         @test_throws ArgumentError write(file, "x")
+     end
+ end
++
++# A write must not return normally if the system refused the data.
++@testset "failed writes throw (#44535)" begin
++    mktemp() do path, _
++        open(path) do readonly
++            io = fdio(Base.cconvert(Cint, fd(readonly))) # writing to this descriptor fails
++            err = SystemError("write", Libc.EBADF)
++            @test_throws err write(io, zeros(UInt8, 10^6))
++            @test_throws err for _ in 1:10^5
++                write(io, 0x00)
++            end
++        end
++    end
++end
+-- 
+2.43.0
+
