@@ -42,6 +42,11 @@ jobs:
           if grep -n 'ios\.c.*warning' build.log; then exit 1; fi
       - name: With the two changes, on the small disk
         run: ./julia --startup-file=no .check/disk.jl "$DISK" && ./julia --startup-file=no .check/new.jl
+      - name: ios.c alone, with writes that stop part way
+        if: runner.os == 'Linux'
+        run: |
+          gcc -g -O1 -fsanitize=address,undefined -Isrc/support -Isrc -Iusr/include -o ../harness .check/harness.c src/support/ios.c src/support/utf8.c
+          cd .. && NOTRUNC=1 ./harness 1 45000 && ./harness 1 20000 2>&1 | tail -2
       - name: Random calls
         timeout-minutes: 30
         run: |

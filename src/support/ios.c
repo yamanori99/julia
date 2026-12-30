@@ -501,7 +501,6 @@ int64_t ios_seek(ios_t *s, int64_t pos)
 
 int64_t ios_seek_end(ios_t *s)
 {
-    s->_eof = 1;
     if (s->bm == bm_mem) {
         s->bpos = s->size;
     }
@@ -514,6 +513,7 @@ int64_t ios_seek_end(ios_t *s)
         s->fpos = fdpos;
         s->bpos = s->size = 0;
     }
+    s->_eof = 1;
     return 0;
 }
 
@@ -685,11 +685,11 @@ int ios_flush(ios_t *s)
     if (err) {
         // if the current position is inside the part that was written, go back to it
         size_t done = nw < (size_t)s->bpos ? nw : (size_t)s->bpos;
-        if (lseek(s->fd, -(off_t)(nw - done), SEEK_CUR) == (off_t)-1) {
-        }
+        if (done < nw && lseek(s->fd, -(off_t)(nw - done), SEEK_CUR) == (off_t)-1)
+            done = nw; // not seekable, so the position moves to the end of that part
         memmove(s->buf, s->buf + done, (size_t)s->size - done);
         s->size -= done;
-        s->bpos -= done;
+        s->bpos = (size_t)s->bpos > done ? s->bpos - done : 0;
         s->ndirty -= done;
         errno = err;
         return err;

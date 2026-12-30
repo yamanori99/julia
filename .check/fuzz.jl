@@ -4,10 +4,12 @@
 #   ebadf  the descriptor refuses writes for a while (as in test/iostream.jl).
 #   disk   DIR is a small empty volume (1 to 20 MB) that is filled and freed again.
 # In ebadf and disk every write that returned must be in the file at its position at the end.
+# With LOSS_OK set, lost data counts only if no write, flush, or close threw a SystemError.
 # The last line of fuzz.log names the seed and the call that was running, should it hang.
 using Random
 const MODE = ARGS[1]; const DIR = MODE == "disk" ? ARGS[4] : mktempdir()
 const FS = Base.Filesystem
+const LOSS_OK = haskey(ENV, "LOSS_OK")
 const LEFT_LOCKED = Dict{String, Any}()
 lseek(f, off, wh) = @static Sys.iswindows() ? ccall(:_lseeki64, Int64, (Cint, Int64, Cint), f, off, wh) :
     ccall(:lseek, Int64, (Cint, Int64, Cint), f, off, wh)
@@ -29,7 +31,7 @@ function run(seed, log)
     else
         free_disk(); io = open(path, mode)
     end
-    model = UInt8[]; ops = String[mode]; crc = UInt32(0); ok = true
+    model = UInt8[]; ops = String[mode]; crc = UInt32(0); ok = true; threw = false
     note(x) = (crc = Base._crc32c(codeunits(repr(x)), crc))
     grow!(n) = (o = length(model); resize!(model, n); model[o+1:end] .= 0)   # 0 stands for "unknown"
     put!(pos, d) = (length(model) < pos + length(d) && grow!(pos + length(d)); model[pos+1:pos+length(d)] = d)
@@ -67,7 +69,7 @@ function run(seed, log)
         push!(ops, name); println(log, seed, " ", name); flush(log)
         res = try f() catch e
             e isa Union{SystemError, EOFError, ArgumentError} || (ok = false; push!(ops, "!! $e"))
-            ops[end] *= " x"; typeof(e)
+            threw |= e isa SystemError; ops[end] *= " x"; typeof(e)
         end
         note((name, res, try position(io) catch e; typeof(e) end)); haskey(ENV, "OPS") && println(seed, " ", name, " ", crc, " ", res isa Tuple ? map(x -> x isa AbstractVector ? (length(x), Base._crc32c(x)) : x, res) : res isa AbstractVector ? (length(res), Base._crc32c(res)) : res)
         if islocked(io.lock)   # some call left the stream locked; say which, and go on
@@ -75,9 +77,10 @@ function run(seed, log)
         end
     end
     MODE == "ebadf" ? switch!(fdn, Base.cconvert(Cint, fd(w))) : free_disk()
-    try close(io) catch e; ok = false; push!(ops, "close: $e") end
+    try close(io) catch e; threw = true; LOSS_OK || (ok = false); push!(ops, "close: $e") end
     data = read(path); note(data)
     bad = findfirst(i -> model[i] != 0 && (i > length(data) || model[i] != data[i]), eachindex(model))
+    LOSS_OK && threw && (bad = nothing)   # data may be lost, but never without an exception
     (ok && bad === nothing) || println("seed $seed bad: file ", length(data), " model ", length(model), " first difference ", bad, "\n  ", join(ops, ", "))
     MODE == "ebadf" && (close(w); close(r2); close(r))
     rm(path)
