@@ -85,7 +85,7 @@ jobs:
       - name: Build with the two changes
         run: |
           @'
-          export PATH=/usr/local/bin:/usr/bin
+          export PATH=/usr/local/bin:/usr/bin:/cygdrive/c/Windows/System32 # the Makefile calls cmd
           git config --global --add safe.directory '*'
           echo 'XC_HOST = x86_64-w64-mingw32' > Make.user
           echo 'JULIA_PRECOMPILE=0' >> Make.user
